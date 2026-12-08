@@ -1,0 +1,65 @@
+# Android USB 外接识别接入
+
+## 实现路径
+
+`MainActivity` 保留原蓝牙 `CameraViewModel`，新增 `UsbAfViewModel` 和 USB 识别卡片。USB 模块不复用 BLE GATT 来传图，也不要求先配对。识别只在用户开始后、App 前台运行。
+
+```mermaid
+sequenceDiagram
+    participant U as 用户
+    participant A as ZBridge
+    participant M as 手机识鸟模型
+    participant C as Z 7II 外接 AF 模块
+    U->>C: 选择 AF-S/C 与外接宽区域/自动区域
+    U->>A: OTG 连接，开始 USB 识别并授权
+    A->>C: OpenSession(1)
+    C-->>A: PTP OK
+    A->>C: 0x94E0，无参数
+    C-->>A: 帧元数据、ROI、灰度图 + OK
+    loop 前台运行，单笔事务串行
+        A->>M: 整帧灰度图与 ROI
+        M-->>A: 区域内最佳鸟身框，或漏检
+        A->>C: 0x94E0，上一帧 tick 与结果
+        C-->>A: 上一结果状态、新帧或空帧 + OK
+        C->>C: 校验时效、模式、ROI；出框并交付原厂 AF
+    end
+    U->>A: 停止识别或退后台
+    A->>C: 当前事务结束后 CloseSession
+    A->>A: 释放接口与 USB 设备
+```
+
+## 文件分工
+
+| 文件 | 职责 |
+| --- | --- |
+| `UsbAfProtocol.kt` | PTP 容器编码与重组、事务号验证、v1/v2 帧解析、Q16 回传 |
+| `UsbCameraTransport.kt` | 查找 PTP 接口和 Bulk 端点、16 KiB 分段读写、接口释放 |
+| `UsbAfViewModel.kt` | USB 授权、单个识别循环、断连和前后台处理、预览更新 |
+| `BirdDetector.kt`、`cpp/bird_jni.c` | JNI 串行推理，输入 384×256 灰度与活动 ROI，输出整帧 Q16 框 |
+| `cpp/bird_inference.h`、`bird_model.inc`、`bird_weights.bin` | 与桌面版相同的定点预处理、网络和鸟类权重 |
+| `UsbAfCard.kt` | 开始/停止入口、灰度预览、区域和检测框、AF-S/C 状态 |
+| `usb_devices.xml` | Z 7II USB VID/PID 设备过滤 |
+
+`0x94E0` 的字节格式以 [USB 协议文档](usb-af-protocol.md) 为准。新帧只在完整 PTP Data 和 Response 都校验后才交给模型。每轮最多保留一个结果，无帧时零参数轮询；明确漏检发送 tick 单参数。过期、忙和框外拒绝由后续帧恢复，PTP 失步或超时结束连接。
+
+OpenSession 的 `0x201E` 表示已有会话，ZBridge 在取得接口后复用它，以事务号 1 继续取帧。C 1.70 不在此响应中附 SessionID，客户端同时兼容有／无该参数；其它操作的 `201E` 仍报错。失败信息带操作码与响应码，以区分开会话、取帧和关会话失败。
+
+USB 授权回调使用预先绑定的请求标识，对应设备名称和 ID 保存在待授权请求中。回调不依赖系统填入 `EXTRA_DEVICE` 或 `EXTRA_PERMISSION_GRANTED`，而是重新枚举对应设备并查询 `UsbManager.hasPermission()`。保持不可变 PendingIntent，每次申请取消同设备旧 PendingIntent，避免重试时复用旧回调；用户取消后，迟到回调不能重新启动识别。
+
+系统授权弹窗使 Activity 暂停／停止时保留待授权请求，回到前台后再次核对权限。等待授权期间也定期核对真实授权状态，避免手机漏发回调后一直停在等待界面。只在 App 前台启动识别，用户拒绝、取消或拔线时结束请求。单元测试覆盖以上授权状态转换；手机授权与回调的完整实机结果仍待核验。
+
+手机界面的黄框表示本地识别结果，不代表相机已经合焦。AF-S/C、区域位置和 C1/C2 尺寸仍由相机设置。识别模型、USB 通讯及预览均不依赖网络。
+
+## 验证
+
+运行 `:app:testDebugUnitTest :app:assembleDebug`。新增协议测试覆盖两种对焦模式、区域字段、无帧、v1 兼容、高位 tick、错误长度和 ROI、USB 拆包、Data/Response 合包、PTP 错误及失步后关闭行为。原有 BLE 协议测试继续运行。APK 编入三个 ABI 的 JNI 库与模型许可证。
+
+目前没有手机接相机的实机结果。APK 构建和协议测试不能证明 OTG 供电、相机取景持续性、手机推理时延或镜头合焦。
+
+上机依次做 AF-S 自动、AF-S 宽区域、AF-C 自动、AF-C 宽区域四组。先用此前能识别的静止鸟图，观察 App 与相机框，再按 AF-ON；宽区域移出目标应停止交付，移回应恢复。随后检查进入相机菜单、切换 AF 模式、手机退后台、停止、拔线和重连。蓝牙遥控可单独按原流程验证。
+
+## 构建与模型来源
+
+NDK 版本固定为 `28.0.12674087`，使用系统安装的 SDK 和 Gradle Wrapper。`generateBirdWeights` 在构建目录生成 C 权重 include，ndk-build 编译 `arm64-v8a`、`armeabi-v7a`、`x86_64`。无需手动复制手机动态库。
+
+模型来自固件开发仓库的 `codex/usb-subject-af` 分支 `04919fa`，保持 256×256 等比例补边的桌面 USB 模型。JNI 的输入和坐标仍是相机原始 384×256。Android 内核唯一平台算术适配是以 C 除法替换相机专用的 ARM UDIV 内联指令，避免要求所有 ARMv7 手机实现可选指令。

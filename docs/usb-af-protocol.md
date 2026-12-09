@@ -19,6 +19,8 @@
 
 USB Host 的权限和端点管理参考 [Android USB Host 文档](https://developer.android.com/develop/connectivity/usb/host)。I/O 放在后台线程。单次 Bulk 读写限制为 16 KiB，以覆盖 Android 7／8 的 [bulkTransfer 长度限制](https://developer.android.com/reference/android/hardware/usb/UsbDeviceConnection#bulkTransfer(android.hardware.usb.UsbEndpoint,%20byte[],%20int,%20int))。USB 分包与 PTP 容器边界无关，必须自行缓存和重组。
 
+读取失败时，ZBridge 显示操作码、事务号、收包阶段和已收字节数。`0x1002 #0` 是开会话，`0x94E0` 是取景交换。取景数据已收齐后，相机还需要回一份 PTP 响应。
+
 ## 2. PTP 容器
 
 所有整数为小端。命令、数据、响应都使用 12 字节头：

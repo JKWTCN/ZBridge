@@ -1,5 +1,6 @@
 package com.icloudwar.zbridge
 
+import android.graphics.Bitmap
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
@@ -15,14 +16,19 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.produceState
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 @Composable
 internal fun UsbAfCard(state: UsbAfUiState, start: () -> Unit, stop: () -> Unit) {
@@ -35,12 +41,32 @@ internal fun UsbAfCard(state: UsbAfUiState, start: () -> Unit, stop: () -> Unit)
             if (state.phase == UsbAfPhase.CONNECTING || state.phase == UsbAfPhase.STOPPING) {
                 LinearProgressIndicator(Modifier.fillMaxWidth())
             }
-            state.preview?.let { preview ->
+            state.timings.receive?.let { receive ->
+                Text("最近 / 中位数 / P95（ms，最多 120 个样本）", style = MaterialTheme.typography.labelLarge)
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    TimingRow("USB 收帧", receive)
+                    TimingRow("手机推理", state.timings.inference)
+                    TimingRow("采样到交给 AF", state.timings.applied)
+                }
+            }
+            state.preview?.let { source ->
                 val focus = when (state.focus) { 1 -> "AF-S"; 2 -> "AF-C"; else -> "模式未知" }
                 val area = when (state.area) { 4 -> "宽区域"; 6 -> "自动区域"; else -> "旧版协议" }
-                Text("$focus · $area · 识别 ${state.inferenceMs} ms", style = MaterialTheme.typography.labelLarge)
+                Text("$focus · $area", style = MaterialTheme.typography.labelLarge)
+                val rendered by produceState<Pair<UsbAfPreview, ImageBitmap>?>(null, source) {
+                    val image = withContext(Dispatchers.Default) {
+                        val pixels = IntArray(source.pixels.size) { index ->
+                            val gray = source.pixels[index].toInt() and 255
+                            0xff000000.toInt() or (gray shl 16) or (gray shl 8) or gray
+                        }
+                        Bitmap.createBitmap(pixels, UsbAfProtocol.WIDTH, UsbAfProtocol.HEIGHT,
+                            Bitmap.Config.ARGB_8888).asImageBitmap()
+                    }
+                    value = source to image
+                }
+                val (preview, image) = rendered ?: return@let
                 Box(Modifier.fillMaxWidth().aspectRatio(1.5f).clipToBounds()) {
-                    Image(preview.image.asImageBitmap(), "相机灰度取景", Modifier.matchParentSize())
+                    Image(image, "相机灰度取景", Modifier.matchParentSize())
                     Canvas(Modifier.matchParentSize()) {
                         val scaleX = size.width / UsbAfProtocol.WIDTH
                         val scaleY = size.height / UsbAfProtocol.HEIGHT
@@ -69,4 +95,10 @@ internal fun UsbAfCard(state: UsbAfUiState, start: () -> Unit, stop: () -> Unit)
             }
         }
     }
+}
+
+@Composable
+private fun TimingRow(label: String, sample: UsbAfTiming?) {
+    val values = sample?.let { "${it.latestMs} / ${it.medianMs} / ${it.p95Ms}（${it.count} 个）" } ?: "--"
+    Text("$label  $values", style = MaterialTheme.typography.bodySmall)
 }

@@ -89,13 +89,14 @@ internal object UsbAfProtocol {
 }
 
 internal interface PtpTransport : AutoCloseable {
+    val readChunkSize: Int
     fun write(bytes: ByteArray)
     fun read(bytes: ByteArray, offset: Int, length: Int): Int
 }
 
 /** One owner, one in-flight transaction. USB transfer boundaries do not delimit PTP packets. */
 internal class UsbPtpSession(private val transport: PtpTransport) : AutoCloseable {
-    private val pending = ByteArray(UsbAfProtocol.MAX_CONTAINER + 16384)
+    private val pending = ByteArray(UsbAfProtocol.MAX_CONTAINER + transport.readChunkSize)
     private var available = 0
     private var transaction = 0
     private var opened = false
@@ -118,11 +119,11 @@ internal class UsbPtpSession(private val transport: PtpTransport) : AutoCloseabl
         val id = if (opened) ++transaction else 0
         synchronized = false
         transport.write(UsbAfProtocol.command(opcode, id, parameters))
-        var packet = container()
+        var packet = container(opcode, id, "首包")
         var data: ByteArray? = null
         if (packet.kind == 2 && packet.code == opcode && opcode == UsbAfProtocol.EXCHANGE && packet.transaction == id) {
             data = packet.data
-            packet = container()
+            packet = container(opcode, id, "响应包")
         }
         check(packet.kind == 3 && packet.transaction == id && packet.data.size <= 20 && packet.data.size % 4 == 0) {
             "USB 会话响应或事务号不匹配，请重新连接"
@@ -147,24 +148,27 @@ internal class UsbPtpSession(private val transport: PtpTransport) : AutoCloseabl
         return data
     }
 
-    private fun container(): Container {
-        fun fill(size: Int) {
+    private fun container(opcode: Int, id: Int, phase: String): Container {
+        fun fill(size: Int, stage: String) {
             var empty = 0
             while (available < size) {
-                val count = transport.read(pending, available, minOf(16384, pending.size - available))
-                check(count >= 0) { "USB 读取超时或相机已断开" }
+                val count = transport.read(pending, available, transport.readChunkSize)
+                check(count >= 0) {
+                    "USB 读取超时或相机已断开（0x%04X #%d %s，%d/%d 字节）".format(
+                        opcode, id.toLong() and 0xffffffffL, stage, available, size)
+                }
                 if (count == 0) check(++empty <= 2) { "USB 连续返回空包" } else empty = 0
                 available += count
             }
         }
-        fill(12)
+        fill(12, "${phase}头")
         val header = ByteBuffer.wrap(pending).order(ByteOrder.LITTLE_ENDIAN)
         val length = header.int.toLong() and 0xffffffffL
         check(length in 12L..UsbAfProtocol.MAX_CONTAINER.toLong()) { "USB 容器长度无效" }
         val kind = header.short.toInt() and 0xffff
         val code = header.short.toInt() and 0xffff
         val id = header.int
-        fill(length.toInt())
+        fill(length.toInt(), if (kind == 2) "取景数据" else "${phase}载荷")
         val data = pending.copyOfRange(12, length.toInt())
         available -= length.toInt()
         pending.copyInto(pending, 0, length.toInt(), length.toInt() + available)

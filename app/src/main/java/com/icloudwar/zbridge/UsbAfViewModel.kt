@@ -6,7 +6,6 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
-import android.graphics.Bitmap
 import android.hardware.usb.UsbDevice
 import android.hardware.usb.UsbManager
 import androidx.core.content.ContextCompat
@@ -23,7 +22,7 @@ import kotlinx.coroutines.launch
 
 internal enum class UsbAfPhase { IDLE, PERMISSION, CONNECTING, RUNNING, STOPPING }
 
-internal data class UsbAfPreview(val image: Bitmap, val region: AfRegion, val area: Int?, val box: AfBox?)
+internal data class UsbAfPreview(val pixels: ByteArray, val region: AfRegion, val area: Int?, val box: AfBox?)
 
 internal data class UsbAfUiState(
     val phase: UsbAfPhase = UsbAfPhase.IDLE,
@@ -32,8 +31,7 @@ internal data class UsbAfUiState(
     val preview: UsbAfPreview? = null,
     val focus: Int? = null,
     val area: Int? = null,
-    val frames: Int = 0,
-    val inferenceMs: Long = 0,
+    val timings: UsbAfTimings = UsbAfTimings(),
 )
 
 internal class UsbAfViewModel(private val app: Application) : AndroidViewModel(app) {

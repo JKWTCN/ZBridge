@@ -65,6 +65,46 @@ class UsbAfProtocolTest {
     }
 
     @Test
+    fun readsFullFrameAndResponseWithTwo64KiBReads() {
+        val io = ScriptedTransport(fragment = 64 * 1024, readChunkSize = 64 * 1024)
+        UsbPtpSession(io).use { session ->
+            session.open()
+            io.readLengths.clear()
+            val frame = session.exchange(intArrayOf())
+            assertEquals(listOf(64 * 1024, 64 * 1024), io.readLengths)
+            assertEquals(0x83.toByte(), frame.pixels.last())
+        }
+    }
+
+    @Test
+    fun readsFullFrameWithTheCameraTransportChunkSize() {
+        val io = ScriptedTransport(readChunkSize = UsbCameraTransport.BULK_TRANSFER_BYTES)
+        UsbPtpSession(io).use { session ->
+            session.open()
+            io.readLengths.clear()
+            assertEquals(0x83.toByte(), session.exchange(intArrayOf()).pixels.last())
+            assertEquals(List(7) { 16 * 1024 }, io.readLengths)
+        }
+    }
+
+    @Test
+    fun reportsWhetherTheFrameOrItsResponseTimedOut() {
+        val failures = listOf(
+            "data timeout" to "取景数据，2048/98392 字节",
+            "response timeout" to "响应包头，0/12 字节",
+        )
+        for ((fault, stage) in failures) {
+            val io = ScriptedTransport(fault = fault)
+            val failure = assertThrows(IllegalStateException::class.java) {
+                UsbPtpSession(io).use { it.open(); it.exchange(intArrayOf()) }
+            }
+            assertTrue(failure.message!!.contains("0x94E0 #1 $stage"))
+            assertEquals(listOf(0x1002, 0x94e0), io.commands.map { header(it).first })
+            assertTrue(io.closed)
+        }
+    }
+
+    @Test
     fun unsupportedOperationStillClosesASynchronizedSession() {
         val io = ScriptedTransport(responseCode = 0x2005)
         val failure = assertThrows(IllegalStateException::class.java) {
@@ -128,8 +168,10 @@ class UsbAfProtocolTest {
         val fault: String? = null,
         val openResponseCode: Int = 0x2001,
         val sessionId: Int? = null,
+        override val readChunkSize: Int = 16 * 1024,
     ) : PtpTransport {
         val commands = mutableListOf<ByteArray>()
+        val readLengths = mutableListOf<Int>()
         var closed = false
         private var pending = byteArrayOf()
 
@@ -145,6 +187,11 @@ class UsbAfProtocolTest {
                 else -> 0x2001
             }
             pending = if (opcode == 0x94e0 && code == 0x2001) container(2, opcode, id, payload()) else byteArrayOf()
+            if (opcode == 0x94e0 && fault == "response timeout") return
+            if (opcode == 0x94e0 && fault == "data timeout") {
+                pending = pending.copyOf(2048)
+                return
+            }
             val responseParameters = if (opcode == 0x1002 && code == 0x201e && sessionId != null)
                 ByteBuffer.allocate(4).order(ByteOrder.LITTLE_ENDIAN).putInt(sessionId).array() else byteArrayOf()
             pending += container(3, code, id, responseParameters)
@@ -154,6 +201,7 @@ class UsbAfProtocolTest {
         }
 
         override fun read(bytes: ByteArray, offset: Int, length: Int): Int {
+            readLengths += length
             if (pending.isEmpty()) return -1
             val count = minOf(fragment, pending.size, length)
             pending.copyInto(bytes, offset, 0, count)

@@ -15,12 +15,13 @@ internal class UsbCameraTransport private constructor(
     private val output: UsbEndpoint,
 ) : PtpTransport {
     private val closed = AtomicBoolean()
+    override val readChunkSize = BULK_TRANSFER_BYTES
 
     override fun write(bytes: ByteArray) {
         var offset = 0
         while (offset < bytes.size) {
             check(!closed.get()) { "USB 已断开" }
-            val count = connection.bulkTransfer(output, bytes, offset, minOf(16384, bytes.size - offset), 3500)
+            val count = connection.bulkTransfer(output, bytes, offset, minOf(BULK_TRANSFER_BYTES, bytes.size - offset), 3500)
             check(count > 0) { "USB 写入超时或相机已断开" }
             offset += count
         }
@@ -28,7 +29,7 @@ internal class UsbCameraTransport private constructor(
 
     override fun read(bytes: ByteArray, offset: Int, length: Int): Int {
         check(!closed.get()) { "USB 已断开" }
-        return connection.bulkTransfer(input, bytes, offset, minOf(16384, length), 3500)
+        return connection.bulkTransfer(input, bytes, offset, length, 3500)
     }
 
     override fun close() {
@@ -39,6 +40,9 @@ internal class UsbCameraTransport private constructor(
     }
 
     companion object {
+        // Use the read size already verified on a phone with the Z 7II PTP path.
+        const val BULK_TRANSFER_BYTES = 16 * 1024
+
         fun matches(device: UsbDevice) = device.vendorId == 0x04b0 && device.productId == 0x044b
 
         fun open(manager: UsbManager, device: UsbDevice): UsbCameraTransport {

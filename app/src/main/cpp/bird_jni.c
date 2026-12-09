@@ -2,9 +2,9 @@
 #include <jni.h>
 #include "bird_inference.h"
 
-/* Calls are serialized by BirdDetector.detect on the phone. */
+/* Calls are serialized by LegacyBirdDetector.detect on the phone. */
 JNIEXPORT jintArray JNICALL
-Java_com_icloudwar_zbridge_BirdDetector_detectNative(JNIEnv *env,jobject self,jbyteArray pixels,
+Java_com_icloudwar_zbridge_LegacyBirdDetector_detectNative(JNIEnv *env,jobject self,jbyteArray pixels,
                                                    jint left,jint top,jint right,jint bottom)
 {
     (void)self;

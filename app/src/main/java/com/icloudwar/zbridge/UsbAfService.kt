@@ -9,12 +9,12 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
-import android.graphics.Bitmap
 import android.hardware.usb.UsbDevice
 import android.hardware.usb.UsbManager
 import android.os.Build
 import android.os.PowerManager
 import android.os.SystemClock
+import java.util.concurrent.Executors
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import androidx.core.content.IntentCompat
@@ -24,6 +24,7 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
@@ -82,7 +83,11 @@ internal class UsbAfService : Service() {
                 wakeLock = getSystemService(PowerManager::class.java)
                     .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "$packageName:UsbAf")
                 wakeLock.acquire()
-                withContext(Dispatchers.IO) { recognize(manager, device) }
+                Executors.newSingleThreadExecutor().asCoroutineDispatcher().use { worker ->
+                    withContext(worker) {
+                        BirdDetector(assets).use { detector -> recognize(manager, device, detector) }
+                    }
+                }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
@@ -109,42 +114,52 @@ internal class UsbAfService : Service() {
         job?.cancel()
     }
 
-    private suspend fun recognize(manager: UsbManager, device: UsbDevice) {
+    private suspend fun recognize(manager: UsbManager, device: UsbDevice, detector: BirdDetector) {
         val context = currentCoroutineContext()
         UsbPtpSession(UsbCameraTransport.open(manager, device)).use { session ->
             session.open()
             var pending = intArrayOf()
-            var previewAt = 0L
-            var frames = 0
+            val timings = UsbAfTimingHistory()
+            var publishedAt = 0L
             var waitingAt = SystemClock.elapsedRealtime()
             while (true) {
                 context.ensureActive()
+                val requestedAt = SystemClock.elapsedRealtime()
                 val frame = session.exchange(pending)
+                val receivedAt = SystemClock.elapsedRealtime()
                 context.ensureActive()
+                timings.recordExchange(frame, receivedAt - requestedAt)
                 if (frame.tick == 0L) {
                     pending = intArrayOf()
-                    val waiting = SystemClock.elapsedRealtime() - waitingAt > 500
-                    publish { it.copy(phase = UsbAfPhase.RUNNING,
-                        preview = if (waiting) null else it.preview,
-                        message = "等待相机取景，请保持照片 AF-S／AF-C 和外接 AF 区域。") }
+                    if (receivedAt - publishedAt >= 150) {
+                        publishedAt = receivedAt
+                        val waiting = receivedAt - waitingAt > 500
+                        val snapshot = timings.summarize()
+                        publish { it.copy(phase = UsbAfPhase.RUNNING,
+                            preview = if (waiting) null else it.preview, timings = snapshot,
+                            message = "等待相机取景，请保持照片 AF-S／AF-C 和外接 AF 区域。") }
+                    }
                     delay(25)
                     continue
                 }
                 val before = SystemClock.elapsedRealtime()
-                waitingAt = before
-                val box = BirdDetector.detect(frame)
+                waitingAt = receivedAt
+                val target = detector.detect(frame)
+                val box = target?.box
                 val duration = SystemClock.elapsedRealtime() - before
+                timings.recordInference(duration)
                 // Avoid returning a result already known to exceed the camera's 500 ms limit.
                 pending = if (frame.ageMs + duration <= 500) UsbAfProtocol.result(frame.tick, box) else intArrayOf()
-                frames++
-                if (before - previewAt >= 150) {
-                    previewAt = before
-                    val preview = if (ui.subscriptionCount.value > 0) createPreview(frame, box) else null
+                if (receivedAt - publishedAt >= 150) {
+                    publishedAt = receivedAt
+                    val preview = if (ui.subscriptionCount.value > 0)
+                        UsbAfPreview(frame.pixels, frame.region, frame.area, box) else null
+                    val snapshot = timings.summarize()
                     publish { it.copy(phase = UsbAfPhase.RUNNING, error = false, preview = preview,
-                        focus = frame.focus, area = frame.area, frames = frames, inferenceMs = duration,
+                        focus = frame.focus, area = frame.area, timings = snapshot,
                         message = when {
                             pending.isEmpty() -> "手机识别用时较长，已跳过这张过期画面。"
-                            box != null -> "已识别到鸟。按相机 AF-ON 对焦。"
+                            target != null -> "已识别到${target.part.label}。按相机 AF-ON 对焦。"
                             else -> "正在识别，暂未找到区域内的鸟。"
                         }) }
                 }
@@ -154,15 +169,6 @@ internal class UsbAfService : Service() {
 
     private fun publish(update: (UsbAfUiState) -> UsbAfUiState) {
         ui.update { if (it.phase == UsbAfPhase.STOPPING) it else update(it) }
-    }
-
-    private fun createPreview(frame: UsbAfFrame, box: AfBox?): UsbAfPreview {
-        val pixels = IntArray(UsbAfProtocol.PIXELS) { index ->
-            val gray = frame.pixels[index].toInt() and 255
-            0xff000000.toInt() or (gray shl 16) or (gray shl 8) or gray
-        }
-        val image = Bitmap.createBitmap(pixels, UsbAfProtocol.WIDTH, UsbAfProtocol.HEIGHT, Bitmap.Config.ARGB_8888)
-        return UsbAfPreview(image, frame.region, frame.area, box)
     }
 
     private fun notification(): Notification {

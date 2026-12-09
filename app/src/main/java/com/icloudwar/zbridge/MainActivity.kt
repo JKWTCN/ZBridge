@@ -38,6 +38,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -47,6 +48,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.flowWithLifecycle
 import com.icloudwar.zbridge.ui.theme.ZBridgeTheme
 
 class MainActivity : ComponentActivity() {
@@ -82,7 +84,8 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         setContent {
             val state by model.state.collectAsState()
-            val usb by usbModel.state.collectAsState()
+            val usbUpdates = remember { usbModel.state.flowWithLifecycle(lifecycle) }
+            val usb by usbUpdates.collectAsState(usbModel.state.value)
             ZBridgeTheme(dynamicColor = false) {
                 CameraScreen(
                     state = state,

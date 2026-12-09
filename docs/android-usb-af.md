@@ -2,7 +2,7 @@
 
 ## 实现路径
 
-`MainActivity` 保留原蓝牙 `CameraViewModel`，新增 `UsbAfViewModel` 和 USB 识别卡片。USB 模块不复用 BLE GATT 来传图，也不要求先配对。识别只在用户开始后、App 前台运行。
+`MainActivity` 通过 `UsbAfViewModel` 处理 USB 授权。用户从界面启动后，`UsbAfService` 以前台服务运行，负责取帧、推理和回传。手机锁屏或切到其他 App 后，服务继续运行，暂停生成手机预览。服务在识别期间用部分唤醒锁保持 CPU 运行。
 
 ```mermaid
 sequenceDiagram
@@ -16,14 +16,14 @@ sequenceDiagram
     C-->>A: PTP OK
     A->>C: 0x94E0，无参数
     C-->>A: 帧元数据、ROI、灰度图 + OK
-    loop 前台运行，单笔事务串行
+    loop 服务运行，单笔事务串行
         A->>M: 整帧灰度图与 ROI
         M-->>A: 区域内最佳鸟身框，或漏检
         A->>C: 0x94E0，上一帧 tick 与结果
         C-->>A: 上一结果状态、新帧或空帧 + OK
         C->>C: 校验时效、模式、ROI；出框并交付原厂 AF
     end
-    U->>A: 停止识别或退后台
+    U->>A: 停止识别
     A->>C: 当前事务结束后 CloseSession
     A->>A: 释放接口与 USB 设备
 ```
@@ -34,7 +34,8 @@ sequenceDiagram
 | --- | --- |
 | `UsbAfProtocol.kt` | PTP 容器编码与重组、事务号验证、v1/v2 帧解析、Q16 回传 |
 | `UsbCameraTransport.kt` | 查找 PTP 接口和 Bulk 端点、16 KiB 分段读写、接口释放 |
-| `UsbAfViewModel.kt` | USB 授权、单个识别循环、断连和前后台处理、预览更新 |
+| `UsbAfViewModel.kt` | USB 授权、界面开始与停止入口 |
+| `UsbAfService.kt` | USB 会话、识别循环、预览、断连处理和通知 |
 | `BirdDetector.kt`、`cpp/bird_jni.c` | JNI 串行推理，输入 384×256 灰度与活动 ROI，输出整帧 Q16 框 |
 | `cpp/bird_inference.h`、`bird_model.inc`、`bird_weights.bin` | 与桌面版相同的定点预处理、网络和鸟类权重 |
 | `UsbAfCard.kt` | 开始/停止入口、灰度预览、区域和检测框、AF-S/C 状态 |
@@ -54,9 +55,9 @@ USB 授权回调使用预先绑定的请求标识，对应设备名称和 ID 保
 
 运行 `:app:testDebugUnitTest :app:assembleDebug`。新增协议测试覆盖两种对焦模式、区域字段、无帧、v1 兼容、高位 tick、错误长度和 ROI、USB 拆包、Data/Response 合包、PTP 错误及失步后关闭行为。原有 BLE 协议测试继续运行。APK 编入三个 ABI 的 JNI 库与模型许可证。
 
-目前没有手机接相机的实机结果。APK 构建和协议测试不能证明 OTG 供电、相机取景持续性、手机推理时延或镜头合焦。
+手机和相机实机验证已确认，手机息屏后 USB 识鸟继续运行，解锁回到 ZBridge 后预览正常。
 
-上机依次做 AF-S 自动、AF-S 宽区域、AF-C 自动、AF-C 宽区域四组。先用此前能识别的静止鸟图，观察 App 与相机框，再按 AF-ON；宽区域移出目标应停止交付，移回应恢复。随后检查进入相机菜单、切换 AF 模式、手机退后台、停止、拔线和重连。蓝牙遥控可单独按原流程验证。
+上机依次做 AF-S 自动、AF-S 宽区域、AF-C 自动、AF-C 宽区域四组。先用此前能识别的静止鸟图，观察 App 与相机框，再按 AF-ON；宽区域移出目标应停止交付，移回应恢复。验证息屏时，在手机锁屏后移开并重新对准鸟图，用相机上的识别框和 AF-ON 确认仍在识别新取景。解锁回到 ZBridge 应恢复实时预览。随后检查切换 App、停止、拔线和重连。蓝牙遥控可单独按原流程验证。
 
 ## 构建与模型来源
 

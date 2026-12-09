@@ -64,7 +64,7 @@ internal fun UsbAfCard(state: UsbAfUiState, start: () -> Unit, stop: () -> Unit)
                 }
             } else {
                 Button(onClick = start, modifier = Modifier.fillMaxWidth()) { Text("开始 USB 识别") }
-                Text("相机：照片 AF-S／AF-C → 宽区域或自动区域 AF（外接）。识别期间保持 App 在前台。",
+                Text("相机：照片 AF-S／AF-C → 宽区域或自动区域 AF（外接）。开始识别后可以锁屏。",
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
